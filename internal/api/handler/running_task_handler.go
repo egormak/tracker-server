@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"time"
 	"tracker-server/internal/api/middleware"
@@ -69,6 +70,9 @@ func (h *RunningTaskHandler) Stop(c *fiber.Ctx) error {
 	_ = c.BodyParser(&body)
 
 	record, err := h.service.Stop(body.TaskName, body.Reason)
+	if errors.Is(err, services.ErrTaskNotRunning) {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"status": "error", "message": err.Error()})
+	}
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"status": "error", "message": err.Error()})
 	}

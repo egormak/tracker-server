@@ -194,6 +194,30 @@ func TestRunningTaskService_Stop_CreatedAt(t *testing.T) {
 	}
 }
 
+// TestRunningTaskService_Stop_NotRunningIsErrTaskNotRunning: a stop of a named task with no
+// running record (e.g. already stopped by the watchdog) is ErrTaskNotRunning, unwrapped, so
+// the handler can answer 404; Adjust keeps its wrapped error.
+func TestRunningTaskService_Stop_NotRunningIsErrTaskNotRunning(t *testing.T) {
+	storage := NewMockRunningTaskStorage()
+	service := NewRunningTaskService(storage, nil)
+
+	_, err := service.Stop("ghost", "manual")
+	if !errors.Is(err, ErrTaskNotRunning) {
+		t.Fatalf("expected ErrTaskNotRunning, got %v", err)
+	}
+	if got, want := err.Error(), `task "ghost" not found or not running`; got != want {
+		t.Errorf("Stop error = %q, want %q", got, want)
+	}
+
+	_, err = service.Adjust("ghost", 5)
+	if err == nil {
+		t.Fatal("expected an error adjusting a missing task")
+	}
+	if got, want := err.Error(), `failed to get task: task "ghost" not found or not running`; got != want {
+		t.Errorf("Adjust error = %q, want %q", got, want)
+	}
+}
+
 func TestRunningTaskService_SeamlessSwitching_AutoStopFailure(t *testing.T) {
 	storage := NewMockRunningTaskStorage()
 	service := NewRunningTaskService(storage, nil)

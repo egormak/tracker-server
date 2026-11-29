@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -41,6 +42,10 @@ type DebtProvider interface {
 
 // minRecordedRun is the shortest stopped run that becomes a task record.
 const minRecordedRun = 30 * time.Second
+
+// ErrTaskNotRunning means a named task has no running record: it was never started or is
+// already stopped.
+var ErrTaskNotRunning = errors.New("not found or not running")
 
 type RunningTaskService struct {
 	st           RunningTaskStorage
@@ -248,6 +253,9 @@ func (s *RunningTaskService) stopLocked(taskName string, reasons ...string) (ent
 
 	task, err := s.resolveTaskOrActive(taskName)
 	if err != nil {
+		if errors.Is(err, ErrTaskNotRunning) {
+			return entity.TaskRecord{}, err
+		}
 		return entity.TaskRecord{}, fmt.Errorf("failed to get task: %w", err)
 	}
 	if task.TaskName == "" {
@@ -624,7 +632,7 @@ func (s *RunningTaskService) resolveTaskOrActive(taskName string) (entity.Runnin
 			return entity.RunningTask{}, fmt.Errorf("failed to get task: %w", err)
 		}
 		if task.TaskName == "" {
-			return entity.RunningTask{}, fmt.Errorf("task %q not found or not running", taskName)
+			return entity.RunningTask{}, fmt.Errorf("task %q %w", taskName, ErrTaskNotRunning)
 		}
 		return task, nil
 	}
