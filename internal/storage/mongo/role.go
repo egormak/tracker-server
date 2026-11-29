@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 	"tracker-server/internal/domain/entity"
+	"tracker-server/internal/storage"
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -98,7 +99,7 @@ func (s *Storage) GetRole(taskName string) (string, error) {
 	if err != nil {
 		// Return an error if the task configuration is not found
 		if err == mongo.ErrNoDocuments {
-			return "", err
+			return "", fmt.Errorf("get-role %q: %w", taskName, storage.ErrTaskNotFound)
 		}
 		return "", fmt.Errorf("error decoding result: %v", err)
 	}

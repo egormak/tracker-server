@@ -11,6 +11,7 @@ import (
 	"tracker-server/internal/domain/entity"
 	"tracker-server/internal/notify"
 	"tracker-server/internal/realtime"
+	"tracker-server/internal/storage"
 )
 
 type RunningTaskStorage interface {
@@ -46,6 +47,9 @@ const minRecordedRun = 30 * time.Second
 // ErrTaskNotRunning means a named task has no running record: it was never started or is
 // already stopped.
 var ErrTaskNotRunning = errors.New("not found or not running")
+
+// ErrTaskUnknown means a start names a task that is not in the task list, e.g. a typo.
+var ErrTaskUnknown = errors.New("is not in the task list")
 
 type RunningTaskService struct {
 	st           RunningTaskStorage
@@ -153,6 +157,22 @@ func (s *RunningTaskService) StartWith(opts StartOptions) (entity.RunningTask, e
 		return existing, nil // Already running
 	}
 
+	// A new task must be in the task list. Checked before the seamless switch, so a typo
+	// neither stops the running task nor records time under an unknown name.
+	if err != nil || existing.TaskName == "" {
+		r, roleErr := s.st.GetRole(taskName)
+		if errors.Is(roleErr, storage.ErrTaskNotFound) {
+			return entity.RunningTask{}, fmt.Errorf("task %q %w", taskName, ErrTaskUnknown)
+		}
+		if role == "" {
+			if roleErr == nil && r != "" {
+				role = r
+			} else {
+				role = "work"
+			}
+		}
+	}
+
 	// Seamless 1-click task switching: if activeTask is running and activeTask.TaskName != taskName,
 	// auto-stop the running task with reason "switched" before starting taskName!
 	active, errActive := s.st.GetActiveRunningTask()
@@ -186,15 +206,6 @@ func (s *RunningTaskService) StartWith(opts StartOptions) (entity.RunningTask, e
 			Data:     existing,
 		})
 		return existing, nil
-	}
-
-	if role == "" {
-		r, err := s.st.GetRole(taskName)
-		if err == nil && r != "" {
-			role = r
-		} else {
-			role = "work"
-		}
 	}
 
 	task := entity.RunningTask{

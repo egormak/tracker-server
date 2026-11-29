@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 	"tracker-server/internal/domain/entity"
+	"tracker-server/internal/storage"
 )
 
 type MockRunningTaskStorage struct {
@@ -16,6 +17,7 @@ type MockRunningTaskStorage struct {
 	activeSchedule       entity.WeeklySchedule
 	taskParams           map[string]entity.TaskParams
 	strictTasks          map[string]bool
+	unknownTasks         map[string]bool // GetRole answers storage.ErrTaskNotFound
 }
 
 func NewMockRunningTaskStorage() *MockRunningTaskStorage {
@@ -64,6 +66,9 @@ func (m *MockRunningTaskStorage) DeleteRunningTask(taskName string) error {
 }
 
 func (m *MockRunningTaskStorage) GetRole(taskName string) (string, error) {
+	if m.unknownTasks[taskName] {
+		return "", storage.ErrTaskNotFound
+	}
 	return "work", nil
 }
 

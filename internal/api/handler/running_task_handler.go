@@ -49,6 +49,9 @@ func (h *RunningTaskHandler) Start(c *fiber.Ctx) error {
 		Origin:         body.Origin,
 		DebtShare:      body.DebtShare,
 	})
+	if errors.Is(err, services.ErrTaskUnknown) {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"status": "error", "message": err.Error()})
+	}
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"status": "error", "message": err.Error()})
 	}

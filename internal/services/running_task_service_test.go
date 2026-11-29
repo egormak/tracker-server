@@ -218,6 +218,36 @@ func TestRunningTaskService_Stop_NotRunningIsErrTaskNotRunning(t *testing.T) {
 	}
 }
 
+// TestRunningTaskService_Start_UnknownTaskRejected: a start of a name that is not in the task
+// list (a typo such as "утпдшыр" for "english") is ErrTaskUnknown, and the running task keeps
+// running: no switch, no record.
+func TestRunningTaskService_Start_UnknownTaskRejected(t *testing.T) {
+	st := NewMockRunningTaskStorage()
+	st.unknownTasks = map[string]bool{"утпдшыр": true}
+	service := NewRunningTaskService(st, nil)
+
+	if _, err := service.Start("work", "", 30, ""); err != nil {
+		t.Fatalf("start work: %v", err)
+	}
+
+	_, err := service.Start("утпдшыр", "", 25, "")
+	if !errors.Is(err, ErrTaskUnknown) {
+		t.Fatalf("expected ErrTaskUnknown, got %v", err)
+	}
+	if got, want := err.Error(), `task "утпдшыр" is not in the task list`; got != want {
+		t.Errorf("Start error = %q, want %q", got, want)
+	}
+	if _, ok := st.tasks["утпдшыр"]; ok {
+		t.Error("unknown task must not be stored as running")
+	}
+	if work := st.tasks["work"]; !work.IsRunning {
+		t.Errorf("work must keep running, got %+v", work)
+	}
+	if len(st.records) != 0 {
+		t.Errorf("no record expected, got %d", len(st.records))
+	}
+}
+
 func TestRunningTaskService_SeamlessSwitching_AutoStopFailure(t *testing.T) {
 	storage := NewMockRunningTaskStorage()
 	service := NewRunningTaskService(storage, nil)
