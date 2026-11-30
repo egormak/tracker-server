@@ -68,4 +68,12 @@ type Storage interface {
 	GetUsageCounters(week string) ([]entity.UsageCounter, error)
 	SaveDigestSnapshot(snapshot entity.DigestSnapshot) error
 	GetDigestSnapshot() (entity.DigestSnapshot, bool, error)
+
+	// Server-side batch
+	SaveBatch(batch entity.Batch) error
+	GetActiveBatch() (entity.Batch, bool, error)
+	ListBatchPresets() ([]entity.BatchPreset, error)
+	GetBatchPreset(name string) (entity.BatchPreset, bool, error)
+	SaveBatchPreset(preset entity.BatchPreset) error
+	DeleteBatchPreset(name string) (bool, error)
 }

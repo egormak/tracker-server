@@ -51,6 +51,22 @@ var ErrTaskNotRunning = errors.New("not found or not running")
 // ErrTaskUnknown means a start names a task that is not in the task list, e.g. a typo.
 var ErrTaskUnknown = errors.New("is not in the task list")
 
+// stopCause says who ends a run: the batch treats each of them differently.
+type stopCause int
+
+const (
+	stopByClient stopCause = iota
+	stopByWatchdog
+	stopBySwitch // a start of another task
+	stopByBatch  // the batch itself (skip, stop, leftover, pause limit)
+)
+
+type stopOptions struct {
+	cause  stopCause
+	reason string // "manual" when empty
+	quiet  bool   // delete the start card instead of sending the completion card
+}
+
 type RunningTaskService struct {
 	st           RunningTaskStorage
 	nt           notify.Notify
@@ -59,6 +75,7 @@ type RunningTaskService struct {
 	breakOptions BreakOptionsProvider
 	usage        *UsageService
 	debt         DebtProvider
+	batch        *BatchService
 	mu           sync.Mutex
 }
 
@@ -73,6 +90,8 @@ type StartOptions struct {
 	Client         string
 	Origin         string
 	DebtShare      int // 0–100: % of the session sent to the task's past debt on stop
+	// BatchID marks a batch step. Set only by BatchService.
+	BatchID string
 }
 
 func NewRunningTaskService(st RunningTaskStorage, nt notify.Notify) *RunningTaskService {
@@ -112,6 +131,33 @@ func (s *RunningTaskService) SetRampService(r RampRecalculator) {
 	s.rampService = r
 }
 
+// SetBatch connects the batch: it is told about every start, stop, pause and resume.
+func (s *RunningTaskService) SetBatch(b *BatchService) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.batch = b
+}
+
+// IsActiveBatchStep reports whether the run is a step of the active batch, which the watchdog
+// neither holds to the heartbeat lease nor reminds about.
+func (s *RunningTaskService) IsActiveBatchStep(task entity.RunningTask) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.batch == nil {
+		return false
+	}
+	return s.batch.isActiveStep(task)
+}
+
+// BatchTick lets the active batch catch up with the running tasks (see BatchService.tick).
+func (s *RunningTaskService) BatchTick(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.batch != nil {
+		s.batch.tick(now)
+	}
+}
+
 func (s *RunningTaskService) Start(taskName string, role string, targetDuration int, sourceDay string) (entity.RunningTask, error) {
 	return s.StartWith(StartOptions{TaskName: taskName, Role: role, TargetDuration: targetDuration, SourceDay: sourceDay})
 }
@@ -144,10 +190,13 @@ func (s *RunningTaskService) startEvent(origin, taskName string) string {
 // StartWith starts a task. The client and the origin are recorded only for a newly
 // started task, not when it is already running or resumed from a pause.
 func (s *RunningTaskService) StartWith(opts StartOptions) (entity.RunningTask, error) {
-	taskName, role, targetDuration, sourceDay := opts.TaskName, opts.Role, opts.TargetDuration, opts.SourceDay
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.startLocked(opts)
+}
+
+func (s *RunningTaskService) startLocked(opts StartOptions) (entity.RunningTask, error) {
+	taskName, role, targetDuration, sourceDay := opts.TaskName, opts.Role, opts.TargetDuration, opts.SourceDay
 
 	now := time.Now()
 
@@ -173,11 +222,18 @@ func (s *RunningTaskService) StartWith(opts StartOptions) (entity.RunningTask, e
 		}
 	}
 
+	// A start that is not a batch step ends the batch, unless it is the batch's own step.
+	if s.batch != nil && opts.BatchID == "" {
+		if err := s.batch.beforeManualStart(taskName); err != nil {
+			return entity.RunningTask{}, err
+		}
+	}
+
 	// Seamless 1-click task switching: if activeTask is running and activeTask.TaskName != taskName,
 	// auto-stop the running task with reason "switched" before starting taskName!
 	active, errActive := s.st.GetActiveRunningTask()
 	if errActive == nil && active.TaskName != "" && active.TaskName != taskName && active.IsRunning {
-		if _, err := s.stopLocked(active.TaskName, "switched"); err != nil {
+		if _, err := s.stopTaskLocked(active.TaskName, stopOptions{cause: stopBySwitch, reason: "switched"}); err != nil {
 			slog.Error("RunningTaskService: failed to auto-stop running task during seamless switch", "task", active.TaskName, "error", err)
 			return entity.RunningTask{}, fmt.Errorf("failed to auto-stop task '%s' for seamless switch: %w", active.TaskName, err)
 		}
@@ -205,6 +261,9 @@ func (s *RunningTaskService) StartWith(opts StartOptions) (entity.RunningTask, e
 			Duration: existing.TargetDuration,
 			Data:     existing,
 		})
+		if s.batch != nil {
+			s.batch.onResumed(existing)
+		}
 		return existing, nil
 	}
 
@@ -219,6 +278,7 @@ func (s *RunningTaskService) StartWith(opts StartOptions) (entity.RunningTask, e
 		SourceDevice:    opts.Client,
 		RunClient:       opts.Client,
 		DebtShare:       clampShare(opts.DebtShare),
+		BatchID:         opts.BatchID,
 	}
 
 	// Classified before the task exists: the break selector ranks by logged time.
@@ -228,7 +288,8 @@ func (s *RunningTaskService) StartWith(opts StartOptions) (entity.RunningTask, e
 		task.DeadlineAt = now.Add(time.Duration(targetDuration) * time.Minute)
 	}
 
-	if s.nt != nil {
+	// A batch step has no start card: the batch has one card of its own.
+	if s.nt != nil && opts.BatchID == "" {
 		if msgID, err := s.nt.SendMessageStart(taskName); err == nil {
 			task.TelegramMessageID = msgID
 		}
@@ -256,10 +317,35 @@ func (s *RunningTaskService) Stop(taskName string, reasons ...string) (entity.Ta
 	return s.stopLocked(taskName, reasons...)
 }
 
+// StopByWatchdog ends the run the watchdog saw. A run that was stopped, paused or restarted
+// since then is left alone: ErrTaskNotRunning.
+func (s *RunningTaskService) StopByWatchdog(taskName, reason string, startTime time.Time) (entity.TaskRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	task, err := s.st.GetRunningTask(taskName)
+	if err != nil {
+		return entity.TaskRecord{}, fmt.Errorf("failed to get task: %w", err)
+	}
+	if task.TaskName == "" || !task.IsRunning || !task.StartTime.Equal(startTime) {
+		return entity.TaskRecord{}, ErrTaskNotRunning
+	}
+	return s.stopTaskLocked(taskName, stopOptions{cause: stopByWatchdog, reason: reason})
+}
+
+// stopLocked is a client's stop.
 func (s *RunningTaskService) stopLocked(taskName string, reasons ...string) (entity.TaskRecord, error) {
-	reason := "manual"
-	if len(reasons) > 0 && reasons[0] != "" {
-		reason = reasons[0]
+	opts := stopOptions{cause: stopByClient}
+	if len(reasons) > 0 {
+		opts.reason = reasons[0]
+	}
+	return s.stopTaskLocked(taskName, opts)
+}
+
+func (s *RunningTaskService) stopTaskLocked(taskName string, opts stopOptions) (entity.TaskRecord, error) {
+	reason := opts.reason
+	if reason == "" {
+		reason = "manual"
 	}
 
 	task, err := s.resolveTaskOrActive(taskName)
@@ -351,8 +437,8 @@ func (s *RunningTaskService) stopLocked(taskName string, reasons ...string) (ent
 		record.Split = parts
 	}
 
-	if s.nt != nil && task.TelegramMessageID != 0 && duration == 0 {
-		// Nothing was recorded: drop the start card instead of reporting a 0-minute task.
+	if s.nt != nil && task.TelegramMessageID != 0 && (duration == 0 || opts.quiet) {
+		// Nothing was recorded (or the stop is quiet): drop the start card, no completion card.
 		if err := s.nt.DeleteMessage(task.TelegramMessageID); err != nil {
 			slog.Warn("RunningTaskService: failed to delete start card", "task", task.TaskName, "error", err)
 		}
@@ -462,6 +548,9 @@ func (s *RunningTaskService) stopLocked(taskName string, reasons ...string) (ent
 	for _, ev := range closedDays {
 		s.broadcastEvent(realtime.Event{Type: realtime.EventDayClosed, Data: ev})
 	}
+	if s.batch != nil {
+		s.batch.onStepStopped(task, record, elapsed, closedDays, opts.cause)
+	}
 
 	return record, nil
 }
@@ -515,6 +604,9 @@ func (s *RunningTaskService) Pause(taskName string, reasons ...string) (entity.R
 		Reason:   reason,
 		Data:     task,
 	})
+	if s.batch != nil {
+		s.batch.onPaused(task)
+	}
 
 	return task, nil
 }
@@ -569,6 +661,9 @@ func (s *RunningTaskService) Resume(taskName, client string) (entity.RunningTask
 			Reason:   "switch_task",
 			Data:     active,
 		})
+		if s.batch != nil {
+			s.batch.onPaused(active)
+		}
 	}
 
 	task.StartTime = now
@@ -594,6 +689,9 @@ func (s *RunningTaskService) Resume(taskName, client string) (entity.RunningTask
 		Duration: task.TargetDuration,
 		Data:     task,
 	})
+	if s.batch != nil {
+		s.batch.onResumed(task)
+	}
 
 	return task, nil
 }
@@ -719,6 +817,9 @@ func (s *RunningTaskService) Adjust(taskName string, deltaMinutes int) (entity.R
 		Reason:   fmt.Sprintf("adjusted_%d", deltaMinutes),
 		Data:     task,
 	})
+	if s.batch != nil {
+		s.batch.onAdjusted(task)
+	}
 
 	return task, nil
 }

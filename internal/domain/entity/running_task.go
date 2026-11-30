@@ -19,4 +19,5 @@ type RunningTask struct {
 	RunClient         string    `bson:"run_client,omitempty" json:"run_client,omitempty"`       // client that started or last resumed the run
 	ReminderAt        time.Time `bson:"reminder_at,omitempty" json:"reminder_at,omitempty"`     // last "still running" reminder
 	ReminderMessageID int       `bson:"reminder_message_id,omitempty" json:"reminder_message_id,omitempty"`
+	BatchID           string    `bson:"batch_id,omitempty" json:"batch_id,omitempty"` // batch step this run belongs to
 }

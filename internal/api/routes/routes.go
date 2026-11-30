@@ -33,6 +33,7 @@ func RegisterRoutes(app *fiber.App, mongoconn storage.Storage, notify notify.Not
 	runningTaskService.SetBreakOptionsProvider(eveningService)
 	usageService := services.NewUsageService(mongoconn)
 	runningTaskService.SetUsageService(usageService)
+	batchService := services.NewBatchService(runningTaskService, mongoconn, eveningService, notify)
 	statsService.SetDigestStore(mongoconn)
 	taskRecordService.SetBeforeClean(statsService.SnapshotBeforeClean)
 	dayRollService := services.NewDayRollService(scheduleService)
@@ -46,6 +47,7 @@ func RegisterRoutes(app *fiber.App, mongoconn storage.Storage, notify notify.Not
 	scheduleHandler := handler.NewScheduleHandler(scheduleService)
 	runningTaskHandler := handler.NewRunningTaskHandler(runningTaskService, hub)
 	eveningHandler := handler.NewEveningHandler(eveningService)
+	batchHandler := handler.NewBatchHandler(batchService)
 	debtHandler := handler.NewDebtHandler(debtService)
 	telegramHandler := handler.NewTelegramHandler(notify)
 
@@ -124,6 +126,15 @@ func RegisterRoutes(app *fiber.App, mongoconn storage.Storage, notify notify.Not
 	api.Get("/v1/mode/evening-focus", eveningHandler.GetEveningFocus)
 	api.Post("/v1/mode/evening-focus/skip", middleware.TrackUsage(usageService, services.UsageEveningSkip), eveningHandler.SkipTask)
 	api.Get("/v1/mode/break-options", eveningHandler.GetBreakOptions)
+
+	// Batch
+	api.Post("/v1/batch/start", batchHandler.Start)
+	api.Get("/v1/batch/status", batchHandler.Status)
+	api.Post("/v1/batch/skip", batchHandler.Skip)
+	api.Post("/v1/batch/stop", batchHandler.Stop)
+	api.Get("/v1/batch/presets", batchHandler.ListPresets)
+	api.Post("/v1/batch/presets", batchHandler.SavePreset)
+	api.Delete("/v1/batch/presets/:name", batchHandler.DeletePreset)
 
 	app.Get("/", handler.Welcome)
 

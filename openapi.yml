@@ -32,6 +32,8 @@ tags:
     description: Evening Catch-Up micro-sprint mode operations
   - name: Ramp
     description: Linear Warm-Up Ramp operations
+  - name: Batch
+    description: Server-side evening batch (chain of steps)
   - name: General
     description: General API endpoints
 
@@ -1229,7 +1231,9 @@ paths:
       tags:
         - RunningTimer
       summary: Start or resume a running task timer
-      description: Starts a new running task or resumes a paused task. Automatically pauses any other active task.
+      description: >-
+        Starts a new running task or resumes a paused task. Any other active task is stopped and
+        recorded. Starting any task other than the current batch step ends the batch.
       operationId: startRunningTask
       requestBody:
         required: true
@@ -1278,7 +1282,9 @@ paths:
         task's debt; (4) what is left goes to tomorrow for a strict task (forward credit), to today
         for the others. Each destination is a separate stored record; the response record carries
         the whole session in `time_duration` and the destinations in `split`. A past day whose
-        schedule becomes fully done emits a `DAY_CLOSED` WebSocket event.
+        schedule becomes fully done emits a `DAY_CLOSED` WebSocket event. A client's stop of the
+        current batch step ends the batch; a stop at or after the step's target counts as the
+        step's end.
       operationId: stopRunningTask
       requestBody:
         content:
@@ -1448,7 +1454,8 @@ paths:
         by a client with an open timer is paused when no heartbeat arrives for 3 minutes. A run whose
         `run_client` is `bot`, `mcp` or `miniapp` is not held to this lease: it still stops at its
         target (or at the 20-minute cap of a free timer), and while no heartbeat arrives the server
-        sends a Telegram "still running" card with pause/stop buttons every 5 minutes.
+        sends a Telegram "still running" card with pause/stop buttons every 5 minutes. A step of the
+        active batch is exempt too and gets no reminder.
       operationId: sendTimerHeartbeat
       requestBody:
         content:
@@ -1576,6 +1583,260 @@ paths:
                 $ref: "#/components/schemas/EveningFocusResponseWrapper"
         '400':
           description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/batch/start:
+    post:
+      tags:
+        - Batch
+      summary: Start a batch
+      description: >-
+        Picks the steps once (the anchor first, then the evening candidates in their order), freezes
+        them and starts the first one. Each step runs to its target, then the next one starts at
+        once, with no client open. Starts are refused while a batch is active.
+      operationId: startBatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchStartRequest"
+      responses:
+        '200':
+          description: The batch with its first step running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResponse"
+        '400':
+          description: Invalid fields or no anchor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '404':
+          description: Unknown preset, or the anchor is not in the task list (nothing is started or stopped)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '409':
+          description: A batch is already active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/batch/status:
+    get:
+      tags:
+        - Batch
+      summary: Get the active batch
+      description: Returns the active batch, or `data` null when no batch is active.
+      operationId: getBatchStatus
+      responses:
+        '200':
+          description: The active batch, or null
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResponse"
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/batch/skip:
+    post:
+      tags:
+        - Batch
+      summary: Skip the current batch step
+      description: >-
+        Records the minutes of the current step and starts the next one. Skipping the last step
+        completes the batch. The batch after the change is returned.
+      operationId: skipBatchStep
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchRef"
+      responses:
+        '200':
+          description: The batch after the skip
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResponse"
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '404':
+          description: No batch is active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '409':
+          description: The batch or the step moved on
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/batch/stop:
+    post:
+      tags:
+        - Batch
+      summary: Stop the batch
+      description: >-
+        Records the minutes of the current step and ends the batch. The batch after the change is
+        returned.
+      operationId: stopBatch
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchRef"
+      responses:
+        '200':
+          description: The batch after the stop
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResponse"
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '404':
+          description: No batch is active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '409':
+          description: The batch or the step moved on
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/batch/presets:
+    get:
+      tags:
+        - Batch
+      summary: List batch presets
+      description: Returns the saved presets sorted by name.
+      operationId: listBatchPresets
+      responses:
+        '200':
+          description: The presets
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchPresetListResponse"
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      tags:
+        - Batch
+      summary: Save a batch preset
+      description: Inserts the preset or replaces the one with the same name.
+      operationId: saveBatchPreset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchPreset"
+      responses:
+        '200':
+          description: The stored preset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchPresetResponse"
+        '400':
+          description: Invalid preset (nothing is stored)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/batch/presets/{name}:
+    delete:
+      tags:
+        - Batch
+      summary: Delete a batch preset
+      operationId: deleteBatchPreset
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Preset name, URL-encoded
+      responses:
+        '200':
+          description: Preset deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        '400':
+          description: Name is not valid URL encoding
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        '404':
+          description: Unknown preset
           content:
             application/json:
               schema:
@@ -2493,7 +2754,11 @@ components:
           type: string
           description: >-
             Client that started or last resumed the run. `bot`, `mcp` and `miniapp` runs are not
-            paused on a missed heartbeat and get a Telegram reminder every 5 minutes instead.
+            paused on a missed heartbeat and get a Telegram reminder every 5 minutes instead. A step
+            of the active batch is exempt too and gets no reminder.
+        batch_id:
+          type: string
+          description: Batch step this run belongs to; absent for other runs
         reminder_at:
           type: string
           format: date-time
@@ -2907,6 +3172,216 @@ components:
         - enabled_tasks
         - excluded_tasks
         - default_fallback_minutes
+
+    BatchStartRequest:
+      type: object
+      description: A given `preset` wins over the fields; without one `anchor` is required.
+      properties:
+        preset:
+          type: string
+          description: Name of a saved preset; when given, its fields are used
+          example: "вечер"
+        anchor:
+          type: string
+          description: Task of the first step
+          example: "home_task"
+        anchor_minutes:
+          type: integer
+          minimum: 0
+          maximum: 480
+          description: Minutes of the first step; 0 = the step minutes
+          example: 40
+        step_minutes:
+          type: integer
+          minimum: 1
+          maximum: 480
+          description: Minutes of the other steps
+          example: 25
+        debt_share:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Percent of each step that pays the task's own past debt on stop
+          example: 80
+        tasks:
+          type: integer
+          minimum: 1
+          maximum: 10
+          description: Steps including the anchor; fewer candidates than this gives a shorter batch
+          example: 3
+
+    BatchRef:
+      type: object
+      description: >-
+        Which batch and step the caller saw. Both are optional; when sent and no longer matching
+        the batch, the call answers 409.
+      properties:
+        batch_id:
+          type: string
+          example: "3f9a1c0b7d2e"
+        step:
+          type: integer
+          description: Index of the current step as the caller saw it, from 0
+          example: 0
+
+    BatchStep:
+      type: object
+      properties:
+        task_name:
+          type: string
+        minutes:
+          type: integer
+          description: Target minutes
+        debt_share:
+          type: integer
+        state:
+          type: string
+          enum: [waiting, running, done, skipped, stopped]
+        done_minutes:
+          type: integer
+        debt_minutes:
+          type: integer
+          description: Minutes of the step that paid past debt
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+        deadline_at:
+          type: string
+          format: date-time
+      required:
+        - task_name
+        - minutes
+        - debt_share
+        - state
+        - done_minutes
+        - debt_minutes
+
+    Batch:
+      type: object
+      properties:
+        id:
+          type: string
+          description: 12 hex characters
+        preset:
+          type: string
+          description: Name of the preset it was started from, else empty
+        state:
+          type: string
+          enum: [running, paused, completed, stopped, expired]
+          description: "`expired`: paused for longer than 4 hours"
+        client:
+          type: string
+          description: Client that started the batch (`X-Tracker-Client`)
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchStep"
+        current:
+          type: integer
+          description: Index of the current step, from 0
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+        paused_at:
+          type: string
+          format: date-time
+        end_reason:
+          type: string
+          description: Why the batch ended, e.g. `completed`, `stopped`, `switched`, `pause_limit`, `start_failed`
+        telegram_message_id:
+          type: integer
+          description: Telegram message of the batch card
+        closed_days:
+          type: array
+          description: Weekday names of past days the batch closed
+          items:
+            type: string
+      required:
+        - id
+        - state
+        - steps
+        - current
+        - started_at
+
+    BatchResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: "success"
+        server_time:
+          type: integer
+          description: Unix timestamp in milliseconds
+        data:
+          description: The batch; null when no batch is active
+          oneOf:
+            - $ref: "#/components/schemas/Batch"
+            - type: "null"
+      required:
+        - status
+        - server_time
+        - data
+
+    BatchPreset:
+      type: object
+      properties:
+        name:
+          type: string
+          description: At most 48 bytes, no leading or trailing space, no newline
+          example: "вечер"
+        anchor:
+          type: string
+        anchor_minutes:
+          type: integer
+          description: 0 = the step minutes
+        step_minutes:
+          type: integer
+        debt_share:
+          type: integer
+        tasks:
+          type: integer
+        updated_at:
+          type: string
+          format: date-time
+          description: Set by the server on save
+      required:
+        - name
+        - anchor
+        - step_minutes
+        - debt_share
+        - tasks
+
+    BatchPresetResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: "success"
+        data:
+          $ref: "#/components/schemas/BatchPreset"
+      required:
+        - status
+        - data
+
+    BatchPresetListResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: "success"
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchPreset"
+      required:
+        - status
+        - data
 
 
 

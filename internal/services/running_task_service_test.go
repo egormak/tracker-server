@@ -286,6 +286,15 @@ type mockRunningTaskNotify struct {
 	completionCalls []completionCall
 	deletedMessages []int
 	reminderCalls   []reminderCall
+	batchCards      []entity.Batch
+	batchEdits      []batchEdit
+	batchSummaries  []entity.Batch
+	batchEditErr    error // answered by EditBatchCard, e.g. notify.ErrMessageGone
+}
+
+type batchEdit struct {
+	MsgID int
+	Batch entity.Batch
 }
 
 type reminderCall struct {
@@ -344,6 +353,28 @@ func (m *mockRunningTaskNotify) DeleteMessage(msgID int) error {
 func (m *mockRunningTaskNotify) SendMessageReminder(taskName string, elapsedMin int, targetMin int, prevMsgID int) (int, error) {
 	m.reminderCalls = append(m.reminderCalls, reminderCall{taskName, elapsedMin, targetMin, prevMsgID})
 	return 100 + len(m.reminderCalls), nil
+}
+
+// snapshotBatch copies the steps too: the caller goes on changing its own batch.
+func snapshotBatch(b entity.Batch) entity.Batch {
+	b.Steps = append([]entity.BatchStep(nil), b.Steps...)
+	b.ClosedDays = append([]string(nil), b.ClosedDays...)
+	return b
+}
+
+func (m *mockRunningTaskNotify) SendBatchCard(b entity.Batch) (int, error) {
+	m.batchCards = append(m.batchCards, snapshotBatch(b))
+	return 500, nil
+}
+
+func (m *mockRunningTaskNotify) EditBatchCard(msgID int, b entity.Batch) error {
+	m.batchEdits = append(m.batchEdits, batchEdit{MsgID: msgID, Batch: snapshotBatch(b)})
+	return m.batchEditErr
+}
+
+func (m *mockRunningTaskNotify) SendBatchSummary(b entity.Batch) error {
+	m.batchSummaries = append(m.batchSummaries, snapshotBatch(b))
+	return nil
 }
 
 func TestRunningTaskService_Start_AttachesTelegramMessageID(t *testing.T) {

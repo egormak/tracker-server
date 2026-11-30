@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 )
@@ -79,7 +80,7 @@ func (w *TimerWatchdog) checkRunningTasks() {
 				"target_min", task.TargetDuration,
 				"elapsed_min", elapsedMin,
 			)
-			if _, err := w.runningService.Stop(task.TaskName, "target_reached"); err != nil {
+			if _, err := w.runningService.StopByWatchdog(task.TaskName, "target_reached", task.StartTime); err != nil && !errors.Is(err, ErrTaskNotRunning) {
 				slog.Error("TimerWatchdog: error auto-stopping task on target reached", "task", task.TaskName, "error", err)
 			}
 			continue
@@ -92,9 +93,14 @@ func (w *TimerWatchdog) checkRunningTasks() {
 				"safety_cap_min", w.safetyCapMin,
 				"elapsed_min", elapsedMin,
 			)
-			if _, err := w.runningService.Stop(task.TaskName, "safety_cap_reached"); err != nil {
+			if _, err := w.runningService.StopByWatchdog(task.TaskName, "safety_cap_reached", task.StartTime); err != nil && !errors.Is(err, ErrTaskNotRunning) {
 				slog.Error("TimerWatchdog: error auto-stopping task on safety cap reached", "task", task.TaskName, "error", err)
 			}
+			continue
+		}
+
+		// A step of the active batch is neither held to the lease nor reminded about.
+		if w.runningService.IsActiveBatchStep(task) {
 			continue
 		}
 
@@ -118,4 +124,6 @@ func (w *TimerWatchdog) checkRunningTasks() {
 			continue
 		}
 	}
+
+	w.runningService.BatchTick(now)
 }

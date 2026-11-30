@@ -83,6 +83,18 @@ func (n *mockTaskNotify) SendMessageReminder(taskName string, elapsedMin int, ta
 	return 0, nil
 }
 
+func (n *mockTaskNotify) SendBatchCard(b entity.Batch) (int, error) {
+	return 0, nil
+}
+
+func (n *mockTaskNotify) EditBatchCard(msgID int, b entity.Batch) error {
+	return nil
+}
+
+func (n *mockTaskNotify) SendBatchSummary(b entity.Batch) error {
+	return nil
+}
+
 func setDaySchedule(sched *entity.WeeklySchedule, day string, ds entity.DaySchedule) {
 	switch strings.ToLower(day) {
 	case "monday":

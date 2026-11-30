@@ -94,6 +94,23 @@ func (s *Storage) EnsureIndexes(ctx context.Context) error {
 		return fmt.Errorf("failed to create indexes on %s: %w", usageCountersCollection, err)
 	}
 
+	// batches collection: index on state: 1
+	_, err = db.Collection(batchesCollection).Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "state", Value: 1}},
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create indexes on %s: %w", batchesCollection, err)
+	}
+
+	// batch_presets collection: one document per name
+	_, err = db.Collection(batchPresetsCollection).Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "name", Value: 1}},
+		Options: options.Index().SetUnique(true),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create indexes on %s: %w", batchPresetsCollection, err)
+	}
+
 	// weekly_schedules collection: index on is_active: 1
 	schedColl := db.Collection(weeklySchedulesCollection)
 	_, err = schedColl.Indexes().CreateMany(ctx, []mongo.IndexModel{
