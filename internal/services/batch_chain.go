@@ -100,6 +100,7 @@ func (b *BatchService) advance() {
 			b.finish(entity.BatchCompleted, "completed")
 			return
 		}
+		b.save()
 		err := b.startStep(b.active.Current)
 		if errors.Is(err, ErrTaskUnknown) {
 			slog.Warn("BatchService: step skipped, its task is not in the task list", "task", step.TaskName)

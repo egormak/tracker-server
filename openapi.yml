@@ -1283,8 +1283,8 @@ paths:
         for the others. Each destination is a separate stored record; the response record carries
         the whole session in `time_duration` and the destinations in `split`. A past day whose
         schedule becomes fully done emits a `DAY_CLOSED` WebSocket event. A client's stop of the
-        current batch step ends the batch; a stop at or after the step's target counts as the
-        step's end.
+        current batch step ends the batch; a stop in the last 5 seconds before the step's target
+        or later counts as the step's end.
       operationId: stopRunningTask
       requestBody:
         content:
