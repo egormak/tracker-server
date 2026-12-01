@@ -318,6 +318,7 @@ func (b *BatchService) tickWaiting(step *entity.BatchStep, task entity.RunningTa
 		step.StartedAt = task.StartTime
 		step.DeadlineAt = task.DeadlineAt
 		b.save()
+		b.showCard(b.active)
 		return
 	}
 	err := b.startStep(b.active.Current)
