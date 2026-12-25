@@ -14,9 +14,9 @@ tracker-server is a Go/Fiber REST API for personal time tracking, backed by Mong
 - `go test ./internal/services/ -run TestName -v` — run a single test.
 - `test/main.go` is an ad-hoc manual script that hits real MongoDB via `config.yaml`. It is not part of the test suite.
 - `make fmt` / `make vet` / `make tidy` — `go fmt`, `go vet`, `go mod tidy`.
-- `make docker-build TAG=...` / `make docker-run TAG=...` / `make docker-prod` / `make docker-stop`.
-- `make compose-up` / `make compose-down` / `make compose-logs` — run API + MongoDB via docker-compose (API on `:3000`).
-- `make all` — fmt + vet + build.
+- `make docker-build TAG=...` / `make docker-run TAG=...` / `make docker-prod` / `make docker-stop`. `docker-prod` replaces the container named `tracker` and maps `8080` to `3000`.
+- `make compose-up` / `make compose-down` / `make compose-logs` — run API + MongoDB via docker-compose (API on `:3000`, MongoDB on `:27017`). `compose-down` runs with `-v`, so it also deletes the local MongoDB volume.
+- `make all` — fmt + vet + build. `make clean` removes `bin/`.
 - CI (`.github/workflows/github-actions-demo.yml`) builds a Docker image on every push or PR to `main` and pushes it to `ghcr.io/egormak/tracker-server` tagged `:YYYY-MM-DD` and `:latest`. CI does not run tests, so run `make test` locally. Helm charts are in `helm/`.
 
 ## Architecture
@@ -30,10 +30,10 @@ Request flow: **Handler → Service → Storage interface → MongoDB**.
 - `internal/realtime/hub.go` — WebSocket broadcast hub (`GET /api/v1/timer/ws`). `RunningTaskService` pushes typed events to it (`TASK_STARTED`, `TASK_PAUSED`, `TASK_STOPPED`, `STATE_SYNC`, `DAY_CLOSED`, …) through `broadcastEvent`, which does nothing when the hub is nil. That lets tests build the service without a hub.
 - `internal/services/` — business logic. Each service declares its own narrow storage interface (e.g. `TaskRecordStorage`, `RunningTaskStorage`, `ScheduleStorage`) naming only the methods it needs, even though one concrete `*mongo.Storage` satisfies all of them. `services/days.go` holds shared date helpers (`CalculateDateForDay`, `DayIndex`, `IsWeekendNow`) used across taskrecord/schedule/running-task logic.
 - `internal/storage/storage.go` — the full `Storage` interface that `internal/storage/mongo` implements; this is the contract new storage methods must be added to (e.g. `HasTasksForDate`, `TimerGlobalSet(timeScheduler int, date ...string)`).
-- `internal/storage/mongo/` — MongoDB adapter, one file per concern (`task.go`, `task_record.go`, `role.go`, `procents.go`, `ramp.go`, `schedule.go`, `running_task.go`, `statistic.go`, `timer.go`, `usage.go`, `batch.go`). `mongo.go` defines shared constants: DB `tasker`; collections `task_info`, `tasks`, `task_list`, `role_info` (`batch.go` adds `batches` and `batch_presets`); special singleton documents `"Procent Info"` and `"Ramp Info"`. It also defines `EnsureIndexes`, so add any new index there.
+- `internal/storage/mongo/` — MongoDB adapter, one file per concern (`task.go`, `task_record.go`, `role.go`, `procents.go`, `ramp.go`, `schedule.go`, `running_task.go`, `statistic.go`, `timer.go`, `usage.go`, `batch.go`). `mongo.go` defines shared constants: DB `tasker`; collections `task_info`, `tasks`, `task_list`, `role_info`; other files name their own (`weekly_schedules`, `running_task`, `usage_counters`, `digest_snapshot`, `batches`, `batch_presets`). Special singleton documents: `"Procent Info"`, `"Ramp Info"`, and in `timer.go` `"Day List"` and `"Scheduler"`. It also defines `EnsureIndexes`, so add any new index there.
 - `internal/domain/entity/` — typed domain models (task, role, manage, schedule, running_task, ramp, evening, debt, dashboard, usage, weekly_digest, batch).
 - `internal/notify/` — `Notify` interface (`SendMessageStart`, `SendMessageStop`, `SendMessageCompletion`, `SendCustomMessage`, `SendBatchCard`, `EditBatchCard`, `SendBatchSummary`) with a Telegram implementation in `notify/telegram/` supporting rich HTML and inline action keyboards (pause, stop, extend, start next, break picker). Passed into services that need to message the user (running-task start/stop/completion).
-- `config/config.go` — loads `./config.yaml` (relative to CWD) into `Config` at startup; process exits on missing file or bad YAML. See `config_example.yaml` for shape: `mongodb.{host,port,name}`, `telegram.{api_key,room_id,enable_webapp_auth}`.
+- `config/config.go` — loads `./config.yaml` (relative to CWD) into `Config` at startup; process exits on missing file or bad YAML. See `config_example.yaml` for shape: `mongodb.{host,port,name}` (`host: mongo` inside docker-compose), `telegram.{api_key,room_id,enable_webapp_auth}`. Never commit secrets.
 - `openapi.yml` — authoritative API contract; update it when endpoints change.
 
 ### Key business logic to know before changing behavior
@@ -66,5 +66,6 @@ Request flow: **Handler → Service → Storage interface → MongoDB**.
 - Exported PascalCase, unexported lowerCamelCase.
 - Logging: `slog` (with `tint` handler) for all new code. `logrus` only remains in `main.go` for legacy reasons — don't spread it further.
 - Errors: wrap with context via `fmt.Errorf("context: %w", err)`.
-- Handlers return HTTP 500 for all error cases (not fully RESTful, but consistent with existing handlers — match this unless deliberately changing the convention project-wide).
-- When adding a service method, extend that service's own narrow storage interface (not the global `storage.Storage`) unless the method is genuinely storage-wide.
+- Handlers answer errors with `{status: "error", message}`. The codes are not uniform: 500 for a failure in a service or storage, 400 for bad input in most handlers (`taskrecord_handler.go` still answers 500), 404 for an unknown task and for a stop of a task that is not running, 409 for a batch conflict. Don't change the code of an existing endpoint without checking the clients and `openapi.yml`.
+- When a service needs a new storage method, add it to that service's own narrow interface and to the global `storage.Storage`: `RegisterRoutes` passes a `storage.Storage` to every service, so a method missing there does not compile.
+- This file is the only full source of these instructions: `AGENTS.md` and `GEMINI.md` point here, and `.github/copilot-instructions.md` is a short extract. When a rule in the extract changes, change it there too.
